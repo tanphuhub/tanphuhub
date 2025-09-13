@@ -1,0 +1,157 @@
+-- Script (ServerScriptService)
+-- This script listens to the RemoteEvent fired by the client's tool,
+-- validates the player, then applies a knockback velocity to targets inside a cone.
+
+local Players = game:GetService("Players")
+local RUN_SERVICE = game:GetService("RunService")
+
+-- Config
+local MAX_RANGE = 60                -- max distance axe affects (studs)
+local CONE_ANGLE_DEGREES = 60       -- cone half-angle
+local KNOCKBACK_FORCE = 140        -- base speed applied to targets
+local UP_BOOST = 30                -- vertical boost
+local MIN_DISTANCE = 2             -- don't apply to self or extremely near
+local KNOCKBACK_DURATION = 0.12    -- seconds to hold the velocity (server will set AssemblyLinearVelocity)
+local COOLDOWN = 0.6               -- per-player cooldown (server-side)
+
+-- Keep cooldowns safe on server
+local lastSwing = {} -- [player] = time
+
+-- Helper: check if a player currently has the tool equipped (basic)
+local function playerHasToolEquipped(player, toolName)
+    local char = player.Character
+    if not char then return false end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if tool and tool.Name == toolName then
+        return true
+    end
+    return false
+end
+
+-- Main handler
+local function onSwingRequest(player, ...)
+    -- Validate player & throttle
+    local now = tick()
+    if lastSwing[player] and now - lastSwing[player] < COOLDOWN then
+        return
+    end
+    lastSwing[player] = now
+
+    local char = player.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not humanoid then return end
+
+    -- Optional: ensure player actually has the axe equipped
+    -- If you named the tool "Axe", check it. Adjust name if different.
+    local equippedTool = char:FindFirstChildOfClass("Tool")
+    if not equippedTool or equippedTool.Name ~= "Axe" then
+        -- Player doesn't have the Axe equipped; ignore
+        return
+    end
+
+    -- compute origin and forward vector from player's HRP (authoritative)
+    local origin = hrp.Position
+    local forward = hrp.CFrame.LookVector
+
+    local cosLimit = math.cos(math.rad(CONE_ANGLE_DEGREES)) -- cos of half-angle
+    -- iterate players
+    for _, other in pairs(Players:GetPlayers()) do
+        if other ~= player then
+            local otherChar = other.Character
+            if otherChar then
+                local otherHRP = otherChar:FindFirstChild("HumanoidRootPart")
+                local otherHum = otherChar:FindFirstChildOfClass("Humanoid")
+                if otherHRP and otherHum and otherHum.Health > 0 then
+                    local toTarget = otherHRP.Position - origin
+                    local dist = toTarget.Magnitude
+                    if dist >= MIN_DISTANCE and dist <= MAX_RANGE then
+                        local dir = toTarget.Unit
+                        local dot = forward:Dot(dir)
+                        if dot >= cosLimit then
+                            -- Inside cone: apply knockback
+                            -- Compute force that falls off slightly with distance
+                            local falloff = 1 - (dist / MAX_RANGE) -- near = bigger
+                            if falloff < 0 then falloff = 0 end
+                            local speed = KNOCKBACK_FORCE * (0.6 + 0.4 * falloff) -- keep some baseline
+                            local knockVec = dir * speed + Vector3.new(0, UP_BOOST * (0.8 + 0.4 * falloff), 0)
+
+                            -- Apply by setting AssemblyLinearVelocity (works on modern R6/R15)
+                            local targetHRP = otherHRP
+                            -- We set the AssemblyLinearVelocity for a short time
+                            -- For safety, wrap in pcalls and check ownership
+                            local success, err = pcall(function()
+                                targetHRP.AssemblyLinearVelocity = knockVec
+                            end)
+                            if not success then
+                                warn("Failed to set velocity for ", other.Name, err)
+                            end
+
+                            -- Optionally, prevent target from immediately cancelling physics by jumping
+                            -- We'll re-apply a small upward impulse after a short delay to keep fling feel
+                            -- Also schedule to clamp after duration to avoid permanent velocity
+                            spawn(function()
+                                wait(KNOCKBACK_DURATION)
+                                -- Only clear if still high-ish velocity to avoid clobbering player control
+                                local safeClear = pcall(function()
+                                    if targetHRP and targetHRP.Parent then
+                                        -- Only zero the velocity if it still points mostly in direction we set (avoid overwriting other effects)
+                                        -- This simple approach just reduces Y to let player control settle
+                                        local current = targetHRP.AssemblyLinearVelocity
+                                        -- reduce by fraction
+                                        targetHRP.AssemblyLinearVelocity = Vector3.new(current.X * 0.25, math.max(current.Y * 0.6, -50), current.Z * 0.25)
+                                    end
+                                end)
+                            end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Wire up: for this to work we expect the RemoteEvent to be in the player's equipped tool
+-- So we must listen each time a tool is equipped and hook its RemoteEvent to this handler.
+-- Simpler: watch for any child's RemoteEvent named "SwingEvent" in characters' tools when added.
+
+local function onCharacterAdded(char)
+    -- monitor equipped tool changes
+    char.ChildAdded:Connect(function(child)
+        if child:IsA("Tool") then
+            local swingEvent = child:FindFirstChild("SwingEvent")
+            if swingEvent and swingEvent:IsA("RemoteEvent") then
+                -- connect with a safe small wrapper
+                local conn
+                conn = swingEvent.OnServerEvent:Connect(function(playerFired, ...)
+                    -- ensure the event sender is the same player that owns the tool
+                    if playerFired == nil then return end
+                    if playerFired ~= Players:GetPlayerFromCharacter(char) then return end
+                    onSwingRequest(playerFired, ...)
+                end)
+                -- disconnect when tool removed
+                child.AncestryChanged:Connect(function(_, parent)
+                    if not parent then
+                        if conn then conn:Disconnect() end
+                    end
+                end)
+            end
+        end
+    end)
+end
+
+Players.PlayerAdded:Connect(function(plr)
+    plr.CharacterAdded:Connect(onCharacterAdded)
+    if plr.Character then
+        onCharacterAdded(plr.Character)
+    end
+end)
+
+-- Also handle players already present on server start
+for _, plr in pairs(Players:GetPlayers()) do
+    if plr.Character then
+        onCharacterAdded(plr.Character)
+    end
+    plr.CharacterAdded:Connect(onCharacterAdded)
+end
