@@ -1,0 +1,324 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players:WaitForChild(script.Parent.Name)
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
+
+-- Flying variables
+local flying = false
+local flySpeed = 100
+local bodyVelocity
+local bodyGyro
+
+-- UI variables
+local screenGui
+local menuFrame
+local isDragging = false
+local dragStart
+local startPosition
+
+-- Create UI
+local function createUI()
+    screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "FlyingMenu"
+    screenGui.ResetOnSpawn = false
+    screenGui.Parent = player:WaitForChild("PlayerGui")
+
+    -- Main Menu Frame
+    menuFrame = Instance.new("Frame")
+    menuFrame.Name = "MenuFrame"
+    menuFrame.Size = UDim2.new(0, 250, 0, 300)
+    menuFrame.Position = UDim2.new(0, 10, 0, 50)
+    menuFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    menuFrame.BorderSizePixel = 0
+    menuFrame.Parent = screenGui
+
+    -- Add corner radius
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 10)
+    corner.Parent = menuFrame
+
+    -- Title Bar (Draggable)
+    local titleBar = Instance.new("Frame")
+    titleBar.Name = "TitleBar"
+    titleBar.Size = UDim2.new(1, 0, 0, 40)
+    titleBar.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    titleBar.BorderSizePixel = 0
+    titleBar.Parent = menuFrame
+
+    local titleCorner = Instance.new("UICorner")
+    titleCorner.CornerRadius = UDim.new(0, 10)
+    titleCorner.Parent = titleBar
+
+    local titleText = Instance.new("TextLabel")
+    titleText.Name = "TitleText"
+    titleText.Size = UDim2.new(1, -80, 1, 0)
+    titleText.BackgroundTransparency = 1
+    titleText.Text = "Flying Menu"
+    titleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+    titleText.TextSize = 16
+    titleText.Font = Enum.Font.GothamBold
+    titleText.Parent = titleBar
+
+    -- Hide/Show Button
+    local hideShowBtn = Instance.new("TextButton")
+    hideShowBtn.Name = "HideShowBtn"
+    hideShowBtn.Size = UDim2.new(0, 40, 1, 0)
+    hideShowBtn.Position = UDim2.new(1, -40, 0, 0)
+    hideShowBtn.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+    hideShowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    hideShowBtn.Text = "<"
+    hideShowBtn.TextSize = 14
+    hideShowBtn.Font = Enum.Font.GothamBold
+    hideShowBtn.BorderSizePixel = 0
+    hideShowBtn.Parent = titleBar
+
+    local hideShowCorner = Instance.new("UICorner")
+    hideShowCorner.CornerRadius = UDim.new(0, 8)
+    hideShowCorner.Parent = hideShowBtn
+
+    local isMenuVisible = true
+    hideShowBtn.MouseButton1Click:Connect(function()
+        isMenuVisible = not isMenuVisible
+        hideShowBtn.Text = isMenuVisible and "<" or ">"
+        
+        menuFrame:TweenSize(
+            isMenuVisible and UDim2.new(0, 250, 0, 300) or UDim2.new(0, 50, 0, 40),
+            Enum.EasingDirection.InOut,
+            Enum.EasingStyle.Quad,
+            0.3,
+            true
+        )
+    end)
+
+    -- Close Button (X)
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Name = "CloseBtn"
+    closeBtn.Size = UDim2.new(0, 40, 1, 0)
+    closeBtn.Position = UDim2.new(1, -40, 0, 0)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+    closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    closeBtn.Text = "X"
+    closeBtn.TextSize = 14
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.BorderSizePixel = 0
+    closeBtn.Parent = titleBar
+
+    local closeCorner = Instance.new("UICorner")
+    closeCorner.CornerRadius = UDim.new(0, 8)
+    closeCorner.Parent = closeBtn
+
+    closeBtn.MouseButton1Click:Connect(function()
+        -- Stop flying
+        flying = false
+        if bodyVelocity then bodyVelocity:Destroy() end
+        if bodyGyro then bodyGyro:Destroy() end
+        
+        -- Remove UI and script
+        screenGui:Destroy()
+        script:Destroy()
+    end)
+
+    -- Content Frame
+    local contentFrame = Instance.new("Frame")
+    contentFrame.Name = "ContentFrame"
+    contentFrame.Size = UDim2.new(1, 0, 1, -40)
+    contentFrame.Position = UDim2.new(0, 0, 0, 40)
+    contentFrame.BackgroundTransparency = 1
+    contentFrame.Parent = menuFrame
+
+    local padding = Instance.new("UIPadding")
+    padding.PaddingLeft = UDim.new(0, 10)
+    padding.PaddingRight = UDim.new(0, 10)
+    padding.PaddingTop = UDim.new(0, 10)
+    padding.PaddingBottom = UDim.new(0, 10)
+    padding.Parent = contentFrame
+
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.Padding = UDim.new(0, 10)
+    listLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    listLayout.Parent = contentFrame
+
+    -- Fly ON Button
+    local flyOnBtn = Instance.new("TextButton")
+    flyOnBtn.Name = "FlyOnBtn"
+    flyOnBtn.Size = UDim2.new(1, 0, 0, 40)
+    flyOnBtn.BackgroundColor3 = Color3.fromRGB(50, 150, 50)
+    flyOnBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    flyOnBtn.Text = "Fly ON"
+    flyOnBtn.TextSize = 14
+    flyOnBtn.Font = Enum.Font.GothamBold
+    flyOnBtn.BorderSizePixel = 0
+    flyOnBtn.Parent = contentFrame
+
+    local flyOnCorner = Instance.new("UICorner")
+    flyOnCorner.CornerRadius = UDim.new(0, 8)
+    flyOnCorner.Parent = flyOnBtn
+
+    flyOnBtn.MouseButton1Click:Connect(function()
+        startFlying()
+    end)
+
+    -- Fly OFF Button
+    local flyOffBtn = Instance.new("TextButton")
+    flyOffBtn.Name = "FlyOffBtn"
+    flyOffBtn.Size = UDim2.new(1, 0, 0, 40)
+    flyOffBtn.BackgroundColor3 = Color3.fromRGB(150, 50, 50)
+    flyOffBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    flyOffBtn.Text = "Fly OFF"
+    flyOffBtn.TextSize = 14
+    flyOffBtn.Font = Enum.Font.GothamBold
+    flyOffBtn.BorderSizePixel = 0
+    flyOffBtn.Parent = contentFrame
+
+    local flyOffCorner = Instance.new("UICorner")
+    flyOffCorner.CornerRadius = UDim.new(0, 8)
+    flyOffCorner.Parent = flyOffBtn
+
+    flyOffBtn.MouseButton1Click:Connect(function()
+        stopFlying()
+    end)
+
+    -- Speed Label
+    local speedLabel = Instance.new("TextLabel")
+    speedLabel.Name = "SpeedLabel"
+    speedLabel.Size = UDim2.new(1, 0, 0, 20)
+    speedLabel.BackgroundTransparency = 1
+    speedLabel.Text = "Speed: " .. flySpeed
+    speedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    speedLabel.TextSize = 12
+    speedLabel.Font = Enum.Font.Gotham
+    speedLabel.Parent = contentFrame
+
+    -- Speed Textbox
+    local speedTextbox = Instance.new("TextBox")
+    speedTextbox.Name = "SpeedTextbox"
+    speedTextbox.Size = UDim2.new(1, 0, 0, 35)
+    speedTextbox.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    speedTextbox.TextColor3 = Color3.fromRGB(255, 255, 255)
+    speedTextbox.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
+    speedTextbox.PlaceholderText = "Enter speed..."
+    speedTextbox.Text = tostring(flySpeed)
+    speedTextbox.TextSize = 14
+    speedTextbox.Font = Enum.Font.Gotham
+    speedTextbox.BorderSizePixel = 0
+    speedTextbox.Parent = contentFrame
+
+    local speedCorner = Instance.new("UICorner")
+    speedCorner.CornerRadius = UDim.new(0, 8)
+    speedCorner.Parent = speedTextbox
+
+    speedTextbox.FocusLost:Connect(function(enterPressed)
+        local newSpeed = tonumber(speedTextbox.Text)
+        if newSpeed and newSpeed > 0 then
+            flySpeed = newSpeed
+            speedLabel.Text = "Speed: " .. flySpeed
+        else
+            speedTextbox.Text = tostring(flySpeed)
+        end
+    end)
+
+    -- Make menu draggable
+    titleBar.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            isDragging = true
+            dragStart = input.Position
+            startPosition = menuFrame.Position
+        end
+    end)
+
+    titleBar.InputEnded:Connect(function(input, gameProcessed)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            isDragging = false
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input, gameProcessed)
+        if isDragging and input.UserInputType == Enum.UserInputType.Mouse then
+            local delta = input.Position - dragStart
+            menuFrame.Position = startPosition + UDim2.new(0, delta.X, 0, delta.Y)
+        end
+    end)
+end
+
+-- Start Flying
+function startFlying()
+    if flying then return end
+    flying = true
+
+    -- Create BodyVelocity
+    bodyVelocity = Instance.new("BodyVelocity")
+    bodyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+    bodyVelocity.Velocity = Vector3.new(0, 0, 0)
+    bodyVelocity.Parent = humanoidRootPart
+
+    -- Create BodyGyro
+    bodyGyro = Instance.new("BodyGyro")
+    bodyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+    bodyGyro.CFrame = humanoidRootPart.CFrame
+    bodyGyro.Parent = humanoidRootPart
+end
+
+-- Stop Flying
+function stopFlying()
+    flying = false
+    if bodyVelocity then bodyVelocity:Destroy() end
+    if bodyGyro then bodyGyro:Destroy() end
+end
+
+-- Handle flying movement
+local lastMousePos = nil
+local lastTouchPos = nil
+
+RunService.RenderStepped:Connect(function()
+    if not flying or not character or not humanoidRootPart then return end
+
+    local moveDirection = Vector3.new(0, 0, 0)
+
+    -- Mouse movement
+    local mouse = player:GetMouse()
+    if mouse then
+        local currentMousePos = mouse.Hit.Position
+        if lastMousePos then
+            moveDirection = (currentMousePos - lastMousePos).Unit
+        end
+        lastMousePos = currentMousePos
+    end
+
+    -- Keyboard movement
+    if UserInputService:IsKeyDown(Enum.KeyCode.W) then
+        moveDirection = moveDirection + (humanoidRootPart.CFrame.LookVector)
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+        moveDirection = moveDirection - (humanoidRootPart.CFrame.RightVector)
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.S) then
+        moveDirection = moveDirection - (humanoidRootPart.CFrame.LookVector)
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+        moveDirection = moveDirection + (humanoidRootPart.CFrame.RightVector)
+    end
+
+    -- Space to go up, Ctrl to go down
+    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+        moveDirection = moveDirection + Vector3.new(0, 1, 0)
+    end
+    if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+        moveDirection = moveDirection - Vector3.new(0, 1, 0)
+    end
+
+    -- Apply velocity
+    if moveDirection.Magnitude > 0 then
+        moveDirection = moveDirection.Unit
+    end
+    bodyVelocity.Velocity = moveDirection * flySpeed
+
+    -- Update rotation
+    bodyGyro.CFrame = humanoidRootPart.CFrame
+end)
+
+-- Initialize
+createUI()
